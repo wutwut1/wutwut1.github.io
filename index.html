@@ -50,7 +50,12 @@
     button:disabled { opacity: .5; cursor: default; }
     button.danger { background: var(--danger); color: #fff; }
     button.danger:hover { background: var(--danger); filter: brightness(1.1); }
-    #btn-leave { width: 100%; margin-top: 10px; font-size: 1.05rem; }
+    #btn-leave { width: 100%; margin-top: 14px; font-size: 1.05rem; }
+    .muted { color: var(--muted); font-weight: 400; font-size: .85rem; }
+    .room-title { font-size: 1.2rem; font-weight: 700; margin-bottom: 10px; word-break: break-word; }
+    .code-big { font-family: ui-monospace, Consolas, monospace; font-size: 1.45rem; font-weight: 700; letter-spacing: .1em;
+      background: var(--bg); border: 1px dashed var(--border); border-radius: 10px; padding: 8px 12px; flex: 1 1 auto; text-align: center; }
+    body.desktop .owner-only { display: none !important; }
     .status { font-size: .85rem; color: var(--muted); margin-top: 8px; min-height: 1.3em; }
     .status.err { color: var(--danger); }
     .status.ok { color: var(--ok); }
@@ -79,15 +84,35 @@
   <p class="sub">ส่งข้อความจากมือถือไปคอม (หรือกลับกัน) แล้วกดคัดลอก ไม่ต้องล็อกอิน · ข้อความหายเองใน 12 ชั่วโมง</p>
 
   <section class="card" id="room-card">
-    <label for="code-input">รหัสห้อง</label>
-    <div class="row">
-      <input id="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="เช่น KX7P-2941" maxlength="20">
-      <button id="btn-join">เข้าห้อง</button>
-      <button id="btn-new" class="ghost">สร้างรหัสใหม่</button>
+    <div id="join-box">
+      <label for="code-input">รหัสห้อง</label>
+      <div class="row">
+        <input id="code-input" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20">
+        <button id="btn-join">เข้าห้อง</button>
+        <button id="btn-new" class="ghost owner-only">สร้างรหัสใหม่</button>
+      </div>
+      <p class="hint" id="join-hint"></p>
     </div>
+
+    <div id="in-room" hidden>
+      <div class="room-title"><span class="live" id="live-dot"></span><span class="room-name"></span></div>
+      <div id="owner-box" class="owner-only">
+        <label>รหัสห้อง <span class="muted">(พิมพ์บนคอม)</span></label>
+        <div class="row">
+          <div class="code-big" id="code-show"></div>
+          <button id="btn-copy-code" class="ghost copy">คัดลอกรหัส</button>
+        </div>
+        <label for="name-input" style="margin-top:14px">ชื่อห้อง <span class="muted">(คอมจะเห็นแค่ชื่อนี้)</span></label>
+        <div class="row">
+          <input id="name-input" maxlength="30" placeholder="เช่น งานบูธ Siam Paragon" style="flex:1 1 180px">
+          <button id="btn-name">บันทึกชื่อ</button>
+        </div>
+      </div>
+      <button id="btn-leave" class="danger">🚪 ออกจากห้อง</button>
+    </div>
+
     <div class="status" id="room-status"></div>
-    <button id="btn-leave" class="danger" hidden>🚪 ออกจากห้อง</button>
-    <p class="hint">ใช้รหัสเดียวกันทั้งมือถือและคอม · ข้อความถูกเข้ารหัสด้วยรหัสห้องก่อนส่ง แต่<strong>อย่าส่งรหัสผ่านหรือข้อมูลลับ</strong></p>
+    <p class="hint">ข้อความถูกเข้ารหัสด้วยรหัสห้องก่อนส่ง และหายเองใน 12 ชั่วโมง · <strong>อย่าส่งรหัสผ่านหรือข้อมูลลับ</strong></p>
   </section>
 
   <section class="card" id="send-card" hidden>
@@ -111,7 +136,7 @@
 
   <section class="card" id="list-card" hidden>
     <div class="row" style="margin-bottom:10px">
-      <strong><span class="live" id="live-dot"></span>ข้อความในห้อง <span id="room-label"></span></strong>
+      <strong>ข้อความในห้อง <span class="room-name"></span></strong>
       <span class="counter"><button id="btn-leave-2" class="danger copy">🚪 ออกจากห้อง</button></span>
     </div>
     <ul id="notes"></ul>
@@ -124,30 +149,40 @@
   'use strict';
   const RELAY = 'https://ntfy.sh/';
   const MAX_CHARS = 2000;           // ntfy limit is 4096 bytes after encryption + base64
-  const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O/1/I to avoid typos
+  const CODE_LEN = 12;
+  const NAME_REFRESH_SEC = 6 * 3600;                 // re-announce name before the 12h relay expiry
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder(), dec = new TextDecoder();
 
+  // Phone = owner (sees code, sets name). Computer = display only (never shows the code).
+  const isMobile = /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ||
+                   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const device = isMobile ? '📱 มือถือ' : '💻 คอม';
+  // Computer keeps the code only for this tab; closing the tab forgets it.
+  const store = isMobile ? localStorage : sessionStorage;
+  if (!isMobile) { document.body.classList.add('desktop'); localStorage.removeItem('qn-code'); }
+
   let room = null;                  // { code, topic, key }
   let es = null;
+  let roomName = null, roomNameTime = 0;
   const seen = new Set();
   const notes = [];
   const myIds = new Set(JSON.parse(sessionStorage.getItem('qn-mine') || '[]'));
-  const device = /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '📱 มือถือ' : '💻 คอม';
+  const names = JSON.parse(localStorage.getItem('qn-names') || '{}');   // phone: code -> name
 
   // ---------- helpers ----------
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
   const normCode = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const prettyCode = (c) => c.length > 4 ? c.slice(0, 4) + '-' + c.slice(4) : c;
+  const prettyCode = (c) => c.match(/.{1,4}/g).join('-');
   const setStatus = (el, text, kind) => { el.textContent = text; el.className = 'status' + (kind ? ' ' + kind : ''); };
 
   function newCode() {
-    const r = crypto.getRandomValues(new Uint32Array(8));
+    const r = crypto.getRandomValues(new Uint8Array(CODE_LEN));
     let s = '';
-    for (let i = 0; i < 4; i++) s += ALPH[r[i] % ALPH.length];
-    for (let i = 4; i < 8; i++) s += r[i] % 10;
+    for (const b of r) s += ALPH[b % ALPH.length];   // 256 % 32 === 0, so no bias
     return s;
   }
 
@@ -180,17 +215,26 @@
     if (code.length < 6) { setStatus($('room-status'), 'รหัสสั้นเกินไป (อย่างน้อย 6 ตัว)', 'err'); return; }
     setStatus($('room-status'), 'กำลังเข้าห้อง…');
     leave(true);
+    $('code-input').value = '';                       // code disappears as soon as it is used
+    history.replaceState(null, '', location.pathname); // never keep the code in the address bar
     room = await deriveRoom(code);
-    localStorage.setItem('qn-code', code);
-    history.replaceState(null, '', '#' + prettyCode(code));
-    $('code-input').value = prettyCode(code);
-    $('room-label').textContent = prettyCode(code);
+    store.setItem('qn-code', code);
+    roomName = null; roomNameTime = 0;
+    showName();
+    $('join-box').hidden = true;
+    $('in-room').hidden = false;
     $('send-card').hidden = false;
     $('list-card').hidden = false;
-    $('btn-leave').hidden = false;
-    setStatus($('room-status'), 'อยู่ในห้อง ' + prettyCode(code) + ' · เปิดรหัสเดียวกันบนอีกเครื่อง', 'ok');
+    if (isMobile) {
+      $('code-show').textContent = prettyCode(code);
+      $('name-input').value = names[code] || '';
+      setStatus($('room-status'), 'พิมพ์รหัสนี้บนคอม แล้วคอมจะเห็นแค่ชื่อห้อง', 'ok');
+    } else {
+      setStatus($('room-status'), 'เชื่อมต่อแล้ว', 'ok');
+    }
     await loadHistory();
     connectLive();
+    if (isMobile) await announceName(false);
   }
 
   function leave(silent) {
@@ -198,12 +242,45 @@
     room = null; seen.clear(); notes.length = 0; render();
     $('live-dot').classList.remove('on');
     if (!silent) {
-      localStorage.removeItem('qn-code');
+      localStorage.removeItem('qn-code'); sessionStorage.removeItem('qn-code');
       history.replaceState(null, '', location.pathname);
-      $('send-card').hidden = true; $('list-card').hidden = true; $('btn-leave').hidden = true;
-      $('code-input').value = '';
+      $('send-card').hidden = true; $('list-card').hidden = true;
+      $('in-room').hidden = true; $('join-box').hidden = false;
+      $('code-input').value = ''; $('code-show').textContent = '';
       setStatus($('room-status'), 'ออกจากห้องแล้ว');
     }
+  }
+
+  // ---------- room name ----------
+  function showName() {
+    const label = roomName || (isMobile && room && names[room.code]) || 'ห้องไม่มีชื่อ';
+    for (const el of document.querySelectorAll('.room-name')) el.textContent = label;
+    document.title = (roomName ? roomName + ' · ' : '') + 'โน้ตชั่วคราว';
+  }
+
+  async function publish(obj) {
+    const res = await fetch(RELAY + room.topic, { method: 'POST', body: await encrypt(obj) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  // Phone re-sends the name when it changed or is getting close to the relay's 12h expiry.
+  async function announceName(force) {
+    const name = names[room.code];
+    if (!name) return;
+    const stale = Date.now() / 1000 - roomNameTime > NAME_REFRESH_SEC;
+    if (!force && name === roomName && !stale) return;
+    try { await ingest(await publish({ k: 'name', name })); } catch (_) {}
+  }
+
+  async function saveName() {
+    if (!room) return;
+    const name = $('name-input').value.trim().slice(0, 30);
+    if (name) names[room.code] = name; else delete names[room.code];
+    localStorage.setItem('qn-names', JSON.stringify(names));
+    showName();
+    if (name) await announceName(true);
+    setStatus($('room-status'), name ? 'บันทึกชื่อห้องแล้ว ✓ คอมจะเห็นชื่อนี้' : 'ลบชื่อห้องแล้ว', 'ok');
   }
 
   async function loadHistory() {
@@ -232,6 +309,10 @@
     seen.add(m.id);
     try {
       const obj = await decrypt(m.message);
+      if (obj.k === 'name') {
+        if (m.time >= roomNameTime) { roomName = obj.name; roomNameTime = m.time; showName(); }
+        return;
+      }
       notes.push({ id: m.id, nid: obj.n, text: obj.t, dev: obj.d, time: m.time });
       notes.sort((a, b) => b.time - a.time);
       render();
@@ -248,11 +329,7 @@
     try {
       const nid = crypto.getRandomValues(new Uint32Array(2)).join('-');
       myIds.add(nid); sessionStorage.setItem('qn-mine', JSON.stringify([...myIds]));
-      const body = await encrypt({ t: text, d: device, n: nid });
-      const res = await fetch(RELAY + room.topic, { method: 'POST', body });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const m = await res.json();
-      await ingest(m);
+      await ingest(await publish({ t: text, d: device, n: nid }));
       $('msg').value = ''; updateCounter();
       setStatus($('send-status'), 'ส่งแล้ว ✓', 'ok');
     } catch (e) {
@@ -284,7 +361,7 @@
     }
   }
 
-  async function copyText(text, btn) {
+  async function copyText(text, btn, label = 'คัดลอก') {
     try {
       await navigator.clipboard.writeText(text);
     } catch (_) {
@@ -292,7 +369,7 @@
       ta.select(); document.execCommand('copy'); ta.remove();
     }
     btn.textContent = 'คัดลอกแล้ว ✓'; btn.classList.add('done');
-    setTimeout(() => { btn.textContent = 'คัดลอก'; btn.classList.remove('done'); }, 1500);
+    setTimeout(() => { btn.textContent = label; btn.classList.remove('done'); }, 1500);
   }
 
   function updateCounter() {
@@ -307,6 +384,12 @@
   $('btn-new').addEventListener('click', () => join(newCode()));
   $('btn-leave').addEventListener('click', () => leave(false));
   $('btn-leave-2').addEventListener('click', () => leave(false));
+  $('btn-name').addEventListener('click', saveName);
+  $('name-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveName(); });
+  $('btn-copy-code').addEventListener('click', () => copyText(prettyCode(room.code), $('btn-copy-code'), 'คัดลอกรหัส'));
+  $('join-hint').textContent = isMobile
+    ? 'กด "สร้างรหัสใหม่" แล้วนำรหัสไปพิมพ์บนคอม'
+    : 'พิมพ์รหัส 12 ตัวจากมือถือ · พอเข้าห้องแล้วรหัสจะหายไป เหลือแค่ชื่อห้อง';
   $('btn-send').addEventListener('click', send);
   $('msg').addEventListener('input', updateCounter);
   $('msg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
@@ -323,7 +406,8 @@
     });
   }
 
-  const start = normCode(decodeURIComponent(location.hash.slice(1))) || localStorage.getItem('qn-code');
+  const start = normCode(decodeURIComponent(location.hash.slice(1))) || store.getItem('qn-code');
+  history.replaceState(null, '', location.pathname);
   if (start) join(start);
 })();
 </script>
