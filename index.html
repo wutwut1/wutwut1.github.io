@@ -48,6 +48,9 @@
     button.ghost { background: transparent; color: var(--primary); border: 1px solid var(--border); }
     button.ghost:hover { background: var(--mine); }
     button:disabled { opacity: .5; cursor: default; }
+    button.danger { background: var(--danger); color: #fff; }
+    button.danger:hover { background: var(--danger); filter: brightness(1.1); }
+    #btn-leave { width: 100%; margin-top: 10px; font-size: 1.05rem; }
     .status { font-size: .85rem; color: var(--muted); margin-top: 8px; min-height: 1.3em; }
     .status.err { color: var(--danger); }
     .status.ok { color: var(--ok); }
@@ -83,6 +86,7 @@
       <button id="btn-new" class="ghost">สร้างรหัสใหม่</button>
     </div>
     <div class="status" id="room-status"></div>
+    <button id="btn-leave" class="danger" hidden>🚪 ออกจากห้อง</button>
     <p class="hint">ใช้รหัสเดียวกันทั้งมือถือและคอม · ข้อความถูกเข้ารหัสด้วยรหัสห้องก่อนส่ง แต่<strong>อย่าส่งรหัสผ่านหรือข้อมูลลับ</strong></p>
   </section>
 
@@ -108,7 +112,7 @@
   <section class="card" id="list-card" hidden>
     <div class="row" style="margin-bottom:10px">
       <strong><span class="live" id="live-dot"></span>ข้อความในห้อง <span id="room-label"></span></strong>
-      <span class="counter"><button id="btn-leave" class="ghost copy">ออกจากห้อง</button></span>
+      <span class="counter"><button id="btn-leave-2" class="danger copy">🚪 ออกจากห้อง</button></span>
     </div>
     <ul id="notes"></ul>
     <p class="empty" id="empty">ยังไม่มีข้อความ · ส่งจากอีกเครื่องแล้วจะขึ้นที่นี่ทันที</p>
@@ -183,6 +187,7 @@
     $('room-label').textContent = prettyCode(code);
     $('send-card').hidden = false;
     $('list-card').hidden = false;
+    $('btn-leave').hidden = false;
     setStatus($('room-status'), 'อยู่ในห้อง ' + prettyCode(code) + ' · เปิดรหัสเดียวกันบนอีกเครื่อง', 'ok');
     await loadHistory();
     connectLive();
@@ -195,7 +200,7 @@
     if (!silent) {
       localStorage.removeItem('qn-code');
       history.replaceState(null, '', location.pathname);
-      $('send-card').hidden = true; $('list-card').hidden = true;
+      $('send-card').hidden = true; $('list-card').hidden = true; $('btn-leave').hidden = true;
       $('code-input').value = '';
       setStatus($('room-status'), 'ออกจากห้องแล้ว');
     }
@@ -301,6 +306,7 @@
   $('code-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') join($('code-input').value); });
   $('btn-new').addEventListener('click', () => join(newCode()));
   $('btn-leave').addEventListener('click', () => leave(false));
+  $('btn-leave-2').addEventListener('click', () => leave(false));
   $('btn-send').addEventListener('click', send);
   $('msg').addEventListener('input', updateCounter);
   $('msg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
